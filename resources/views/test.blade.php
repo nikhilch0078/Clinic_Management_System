@@ -1,0 +1,1 @@
+<h1>Hello Laravel! I am still learning from a View file.</h1>
