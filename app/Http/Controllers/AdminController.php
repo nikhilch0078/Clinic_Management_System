@@ -16,20 +16,14 @@ class AdminController extends Controller
         $todayAppointments = Appointment::whereDate('appointment_date', now()->format('Y-m-d'))->count();
 
         // Calculate Revenues
-        $totalRevenue = Appointment::whereIn('status', ['accepted', 'completed', 'prescription_shared'])
-            ->with('doctor.doctorProfile')
-            ->get()
-            ->sum(function($app) {
-                return $app->doctor->doctorProfile->fees ?? 0;
-            });
+        $totalRevenue = Appointment::whereIn('appointments.status', ['accepted', 'completed', 'prescription_shared'])
+            ->leftJoin('doctor_profiles', 'appointments.doctor_id', '=', 'doctor_profiles.user_id')
+            ->sum('doctor_profiles.fees') ?? 0;
 
-        $todayRevenue = Appointment::whereIn('status', ['accepted', 'completed', 'prescription_shared'])
-            ->whereDate('appointment_date', now()->format('Y-m-d'))
-            ->with('doctor.doctorProfile')
-            ->get()
-            ->sum(function($app) {
-                return $app->doctor->doctorProfile->fees ?? 0;
-            });
+        $todayRevenue = Appointment::whereIn('appointments.status', ['accepted', 'completed', 'prescription_shared'])
+            ->whereDate('appointments.appointment_date', now()->format('Y-m-d'))
+            ->leftJoin('doctor_profiles', 'appointments.doctor_id', '=', 'doctor_profiles.user_id')
+            ->sum('doctor_profiles.fees') ?? 0;
 
         // Recent alerts/activity: Get last 5 appointments
         $recentAppointments = Appointment::with(['patient', 'doctor'])->orderBy('id', 'desc')->take(5)->get();
@@ -38,17 +32,20 @@ class AdminController extends Controller
         $doctors = User::where('role', 'doctor')->with('doctorProfile')->get();
         
         // Patients Data
+        $patientStats = Appointment::whereIn('appointments.status', ['accepted', 'completed', 'prescription_shared'])
+            ->leftJoin('doctor_profiles', 'appointments.doctor_id', '=', 'doctor_profiles.user_id')
+            ->select('appointments.patient_id')
+            ->selectRaw('COUNT(appointments.id) as total_visits')
+            ->selectRaw('SUM(COALESCE(doctor_profiles.fees, 0)) as total_spent')
+            ->groupBy('appointments.patient_id')
+            ->get()
+            ->keyBy('patient_id');
+
         $patients = User::where('role', 'patient')->with('patientProfile')->get();
         foreach($patients as $patient) {
-            $patientAppointments = Appointment::where('patient_id', $patient->id)
-                ->whereIn('status', ['accepted', 'completed', 'prescription_shared'])
-                ->with('doctor.doctorProfile')
-                ->get();
-                
-            $patient->total_visits = $patientAppointments->count();
-            $patient->total_spent = $patientAppointments->sum(function($app) {
-                return $app->doctor->doctorProfile->fees ?? 0;
-            });
+            $stats = $patientStats->get($patient->id);
+            $patient->total_visits = $stats ? $stats->total_visits : 0;
+            $patient->total_spent = $stats ? $stats->total_spent : 0;
         }
 
         // All Appointments Data

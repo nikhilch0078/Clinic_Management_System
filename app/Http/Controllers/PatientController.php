@@ -11,8 +11,6 @@ class PatientController extends Controller
 {
     public function index()
     {
-        \App\Models\Appointment::autoExpirePastPending(); 
-
         $profile = PatientProfile::where('user_id', Auth::id())->first();
         
         $doctors = \App\Models\User::where('role', 'doctor')
@@ -53,15 +51,75 @@ class PatientController extends Controller
         'weight'    => 'nullable|numeric',
         'blood_group' => 'nullable|string',
         'allergies' => 'nullable|string',
-        'profile_image' => 'nullable|image|mimes:jpg,jpeg,png|max:2048', 
+        'profile_image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120', 
     ]);
 
     if ($request->hasFile('profile_image')) {
-        if ($user->profile_image && file_exists(public_path($user->profile_image))) {
+        // Delete old profile image if it exists to avoid storage bloat
+        if ($user->profile_image) {
+            $oldPath = public_path($user->profile_image);
+            if (file_exists($oldPath) && is_file($oldPath)) {
+                @unlink($oldPath);
+            }
         }
 
-        $imagePath = $request->file('profile_image')->store('profile_images', 'public');
-        $user->profile_image = 'storage/' . $imagePath;
+        $file = $request->file('profile_image');
+        $sourceImage = null;
+        $mime = $file->getClientMimeType();
+
+        // Load image using appropriate GD function
+        if ($mime === 'image/jpeg' || $mime === 'image/jpg') {
+            $sourceImage = @imagecreatefromjpeg($file->getRealPath());
+        } elseif ($mime === 'image/png') {
+            $sourceImage = @imagecreatefrompng($file->getRealPath());
+        } elseif ($mime === 'image/webp') {
+            $sourceImage = @imagecreatefromwebp($file->getRealPath());
+        }
+
+        if ($sourceImage) {
+            $origWidth = imagesx($sourceImage);
+            $origHeight = imagesy($sourceImage);
+
+            // Maximum bounds 300x300 for premium loading times
+            $maxWidth = 300;
+            $maxHeight = 300;
+            $ratio = min($maxWidth / $origWidth, $maxHeight / $origHeight, 1);
+            $newWidth = (int)($origWidth * $ratio);
+            $newHeight = (int)($origHeight * $ratio);
+
+            $targetImage = imagecreatetruecolor($newWidth, $newHeight);
+
+            // Maintain transparency for PNG and WebP images
+            if ($mime === 'image/png' || $mime === 'image/webp') {
+                imagealphablending($targetImage, false);
+                imagesavealpha($targetImage, true);
+                $transparent = imagecolorallocatealpha($targetImage, 255, 255, 255, 127);
+                imagefilledrectangle($targetImage, 0, 0, $newWidth, $newHeight, $transparent);
+            }
+
+            imagecopyresampled($targetImage, $sourceImage, 0, 0, 0, 0, $newWidth, $newHeight, $origWidth, $origHeight);
+
+            // Generate unique name and make sure target directory exists
+            $fileName = 'profile_' . $user->id . '_' . time() . '.webp';
+            $storagePath = public_path('storage/profile_images');
+            if (!file_exists($storagePath)) {
+                @mkdir($storagePath, 0755, true);
+            }
+
+            $outputPath = $storagePath . '/' . $fileName;
+
+            // Compress to WebP at 75% quality for ultra-fast, premium performance
+            imagewebp($targetImage, $outputPath, 75);
+
+            imagedestroy($sourceImage);
+            imagedestroy($targetImage);
+
+            $user->profile_image = 'storage/profile_images/' . $fileName;
+        } else {
+            // Graceful fallback to default Laravel file storage if GD fails
+            $imagePath = $file->store('profile_images', 'public');
+            $user->profile_image = 'storage/' . $imagePath;
+        }
     }
     $user->update([
         'name'      => $user->name, 
@@ -120,9 +178,9 @@ class PatientController extends Controller
         $doctorProfile = \App\Models\DoctorProfile::where('user_id', $request->doctor_id)->first();
         $fee = $doctorProfile ? $doctorProfile->fees : 500; // default 500 if not set
 
-        // Razorpay API Credentials
-        $keyId = 'rzp_test_SYZnyWD7kidNFS';
-        $keySecret = '9BXXrmYcmxJjEmeZAi8ovfPR';
+        // Razorpay API Credentials loaded securely from configuration
+        $keyId = config('services.razorpay.key_id');
+        $keySecret = config('services.razorpay.key_secret');
 
         // Create Order via HTTP Facade
         $amountInPaise = $fee * 100;
@@ -176,7 +234,7 @@ class PatientController extends Controller
             'appointment_id' => 'required'
         ]);
 
-        $keySecret = '9BXXrmYcmxJjEmeZAi8ovfPR';
+        $keySecret = config('services.razorpay.key_secret');
 
         $attributes = $request->razorpay_order_id . '|' . $request->razorpay_payment_id;
         $expectedSignature = hash_hmac('sha256', $attributes, $keySecret);

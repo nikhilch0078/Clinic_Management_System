@@ -68,4 +68,3 @@ Route::get('/test-mail', function () {
     return "Email Sent";
 });
 Route::get('/doctor/appointment-row/{id}', [DoctorController::class, 'appointmentRow']);
-Route::get('/doctor/appointment-row/{id}', [App\Http\Controllers\DoctorController::class, 'appointmentRow']);

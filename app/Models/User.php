@@ -63,4 +63,31 @@ class User extends Authenticatable
     {
         return $this->hasOne(DoctorProfile::class);
     }
+
+    public function appointmentsAsPatient()
+    {
+        return $this->hasMany(Appointment::class, 'patient_id');
+    }
+
+    public function appointmentsAsDoctor()
+    {
+        return $this->hasMany(Appointment::class, 'doctor_id');
+    }
+
+    /**
+     * The "booted" method of the model.
+     */
+    protected static function booted(): void
+    {
+        static::created(function (User $user) {
+            if ($user->role === 'patient') {
+                $user->patientProfile()->create();
+            } elseif ($user->role === 'doctor') {
+                $user->doctorProfile()->create([
+                    'specialization' => 'General Physician',
+                    'fees' => 500,
+                ]);
+            }
+        });
+    }
 }

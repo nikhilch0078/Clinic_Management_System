@@ -17,9 +17,6 @@ class DoctorController extends Controller
             return redirect()->route('login')->with('status', 'Your account is under review by the Admin. You will be able to login once approved.');
         }
 
-        // Auto-expire past pending appointments
-        \App\Models\Appointment::autoExpirePastPending();
-
         $profile = DoctorProfile::where('user_id', Auth::id())->first();
 
         // Get all appointments where this doctor is the target
@@ -31,16 +28,17 @@ class DoctorController extends Controller
         $todayAppointments = $appointments->where('appointment_date', now()->format('Y-m-d'))->count();
         $totalPatients = $appointments->pluck('patient_id')->unique()->count();
 
-        // Extract "Existing Patients" - Patients who have at least one accepted or completed appointment
-        $myPatients = $appointments->whereIn('status', ['accepted', 'completed'])
-            ->map(function ($app) use ($appointments) {
-                $patient = $app->patient;
-                $patient->total_visits = $appointments->where('patient_id', $patient->id)->whereIn('status', ['accepted', 'completed'])->count();
-                $patient->last_visit = $appointments->where('patient_id', $patient->id)->whereIn('status', ['accepted', 'completed'])->max('appointment_date');
-                return $patient;
+        // Extract "Existing Patients" - Patients who have at least one accepted or completed appointment (highly optimized query)
+        $myPatients = \App\Models\User::whereHas('appointmentsAsPatient', function ($q) {
+                $q->where('doctor_id', Auth::id())->whereIn('status', ['accepted', 'completed']);
             })
-            ->unique('id')
-            ->values();
+            ->withCount(['appointmentsAsPatient as total_visits' => function ($q) {
+                $q->where('doctor_id', Auth::id())->whereIn('status', ['accepted', 'completed']);
+            }])
+            ->withMax(['appointmentsAsPatient as last_visit' => function ($q) {
+                $q->where('doctor_id', Auth::id())->whereIn('status', ['accepted', 'completed']);
+            }], 'appointment_date')
+            ->get();
 
         return view('doctor.dashboard', compact('profile', 'appointments', 'todayAppointments', 'totalPatients', 'myPatients'));
     }
@@ -97,15 +95,77 @@ class DoctorController extends Controller
             'specialization' => 'required',
             'fees' => 'required|numeric',
             'gender' => 'required|in:Male,Female,Other',
-            'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048'
+            'profile_image' => 'nullable|image|mimes:jpeg,png,jpg,webp,gif|max:5120'
         ]);
 
         $user = Auth::user();
 
         // Handling Profile Image
         if ($request->hasFile('profile_image')) {
-            $imagePath = $request->file('profile_image')->store('profile_images', 'public');
-            $user->profile_image = 'storage/' . $imagePath;
+            // Delete old profile image to avoid storage bloat
+            if ($user->profile_image) {
+                $oldPath = public_path($user->profile_image);
+                if (file_exists($oldPath) && is_file($oldPath)) {
+                    @unlink($oldPath);
+                }
+            }
+
+            $file = $request->file('profile_image');
+            $sourceImage = null;
+            $mime = $file->getClientMimeType();
+
+            // Load image using appropriate GD function
+            if ($mime === 'image/jpeg' || $mime === 'image/jpg') {
+                $sourceImage = @imagecreatefromjpeg($file->getRealPath());
+            } elseif ($mime === 'image/png') {
+                $sourceImage = @imagecreatefrompng($file->getRealPath());
+            } elseif ($mime === 'image/webp') {
+                $sourceImage = @imagecreatefromwebp($file->getRealPath());
+            }
+
+            if ($sourceImage) {
+                $origWidth = imagesx($sourceImage);
+                $origHeight = imagesy($sourceImage);
+
+                // Resize boundaries (max 300x300 for premium rendering speeds)
+                $maxWidth = 300;
+                $maxHeight = 300;
+                $ratio = min($maxWidth / $origWidth, $maxHeight / $origHeight, 1);
+                $newWidth = (int)($origWidth * $ratio);
+                $newHeight = (int)($origHeight * $ratio);
+
+                $targetImage = imagecreatetruecolor($newWidth, $newHeight);
+
+                // Preserve transparency
+                if ($mime === 'image/png' || $mime === 'image/webp') {
+                    imagealphablending($targetImage, false);
+                    imagesavealpha($targetImage, true);
+                    $transparent = imagecolorallocatealpha($targetImage, 255, 255, 255, 127);
+                    imagefilledrectangle($targetImage, 0, 0, $newWidth, $newHeight, $transparent);
+                }
+
+                imagecopyresampled($targetImage, $sourceImage, 0, 0, 0, 0, $newWidth, $newHeight, $origWidth, $origHeight);
+
+                $fileName = 'profile_' . $user->id . '_' . time() . '.webp';
+                $storagePath = public_path('storage/profile_images');
+                if (!file_exists($storagePath)) {
+                    @mkdir($storagePath, 0755, true);
+                }
+
+                $outputPath = $storagePath . '/' . $fileName;
+
+                // Compress as WebP at 75% quality for lightning-fast speeds
+                imagewebp($targetImage, $outputPath, 75);
+
+                imagedestroy($sourceImage);
+                imagedestroy($targetImage);
+
+                $user->profile_image = 'storage/profile_images/' . $fileName;
+            } else {
+                // Fallback upload
+                $imagePath = $file->store('profile_images', 'public');
+                $user->profile_image = 'storage/' . $imagePath;
+            }
         }
         
         $user->gender = $request->gender;

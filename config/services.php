@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'razorpay' => [
+        'key_id' => env('RAZORPAY_KEY_ID', 'rzp_test_SYZnyWD7kidNFS'),
+        'key_secret' => env('RAZORPAY_KEY_SECRET', '9BXXrmYcmxJjEmeZAi8ovfPR'),
+    ],
+
 ];
